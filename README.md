@@ -118,6 +118,8 @@ On first run with a new device: navigate the scan list with `↑`/`↓`, press `
 | `↓↓` | Speed −0.5 km/h (double-tap within 300 ms) |
 | `h` | Jump to minimum speed (1.0 km/h) |
 | `l` | Jump to maximum speed (6.0 km/h) |
+| `g` | Enter a speed directly |
+| `1`–`9` | Ramp gradually to speed preset 1–9 (see `speed_presets`) |
 | `c` | Config dialog |
 | `q` | Quit |
 
@@ -174,7 +176,14 @@ device_name   = "KS-HD-Z1D"            # name to scan for
 fit_client_id     = ""
 fit_client_secret = ""
 fit_refresh_token = ""   # set automatically after first browser auth flow
+
+# speed presets for keys 1–9 (km/h), reached by ramping gradually
+speed_presets           = [2.0, 3.0, 4.0, 5.0]
+preset_ramp_step        = 0.1   # km/h per step; 0 = jump straight to the preset
+preset_ramp_interval_ms = 500   # delay between steps
 ```
+
+Any manual speed key (`↑`/`↓`/`h`/`l`/`g`) or `p` cancels a ramp in progress.
 
 The device address is re-saved every time `padctl` connects, so BLE address rotation (common on Kingfisher Z1 after power cycle) is handled transparently — reconnection falls back to name matching.
 

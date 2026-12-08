@@ -189,6 +189,7 @@ async fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, cli: Cli) ->
             rt.state.push_log(msg);
         }
 
+        rt.tick_ramp().await;
         rt.state.tick_animation();
         terminal.draw(|f| render::draw(f, &rt.state))?;
 
@@ -235,6 +236,9 @@ impl RuntimeController {
         let mut state = AppState::new(cfg.device_name.clone());
         state.fit_client_id = cfg.fit_client_id.clone();
         state.fit_client_secret = cfg.fit_client_secret.clone();
+        state.speed_presets_raw = cfg.speed_presets_raw();
+        state.ramp_step_raw = cfg.preset_ramp_step_raw();
+        state.ramp_interval = Duration::from_millis(cfg.preset_ramp_interval_ms.max(50));
         if let Some(msg) = load_warning {
             state.push_log(format!("!! {msg}"));
         }
@@ -583,7 +587,71 @@ impl RuntimeController {
         }
     }
 
+    /// Advance an active preset ramp by one step when it is due. The ramp is
+    /// dropped as soon as the belt is no longer running or BLE is gone.
+    async fn tick_ramp(&mut self) {
+        let Some(ramp) = self.state.ramp else {
+            return;
+        };
+        if self.state.session != SessionState::Running || !self.state.ble_connected {
+            self.state.ramp = None;
+            return;
+        }
+        let now = std::time::Instant::now();
+        if now < ramp.next_at {
+            return;
+        }
+        let next = ui::app::ramp_next(
+            ramp.last_sent_raw,
+            ramp.target_raw,
+            self.state.ramp_step_raw,
+        );
+        let _ = self.cmd_tx.send(Cmd::SetSpeed(next)).await;
+        self.state.ramp = if next == ramp.target_raw {
+            None
+        } else {
+            Some(ui::app::SpeedRamp {
+                last_sent_raw: next,
+                next_at: now + self.state.ramp_interval,
+                ..ramp
+            })
+        };
+    }
+
+    /// Start moving towards preset `n` (1-based) from the current speed.
+    async fn apply_preset(&mut self, n: usize) {
+        let Some(&raw) = self.state.speed_presets_raw.get(n - 1) else {
+            self.state.push_log(format!(
+                "!! No preset {n} (see speed_presets in padctl.toml)"
+            ));
+            return;
+        };
+        let target = raw.clamp(self.state.min_speed_raw, self.state.max_speed_raw);
+        self.state
+            .push_log(format!(">> Preset {n} → {:.1} km/h", target as f32 / 10.0));
+        let cur = ((self.state.stats.current_speed_kmh * 10.0).round() as u8)
+            .clamp(self.state.min_speed_raw, self.state.max_speed_raw);
+        let next = ui::app::ramp_next(cur, target, self.state.ramp_step_raw);
+        let _ = self.cmd_tx.send(Cmd::SetSpeed(next)).await;
+        if next != target {
+            self.state.ramp = Some(ui::app::SpeedRamp {
+                target_raw: target,
+                last_sent_raw: next,
+                next_at: std::time::Instant::now() + self.state.ramp_interval,
+            });
+        }
+    }
+
     async fn handle_session_key(&mut self, code: KeyCode) {
+        // Any manual speed or pause input overrides a running preset ramp.
+        if matches!(
+            code,
+            KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Char('k' | 'j' | 'h' | 'l' | 'g' | 'p' | '1'..='9')
+        ) {
+            self.state.ramp = None;
+        }
         match (&self.state.session, code) {
             (SessionState::Idle, KeyCode::Char('s')) => {
                 if !self.state.ble_connected {
@@ -653,6 +721,9 @@ impl RuntimeController {
                     .cmd_tx
                     .send(Cmd::SetSpeed(self.state.max_speed_raw))
                     .await;
+            }
+            (SessionState::Running, KeyCode::Char(c @ '1'..='9')) => {
+                self.apply_preset((c as u8 - b'0') as usize).await;
             }
             (SessionState::Running, KeyCode::Char('g')) => {
                 self.state.speed_input.visible = true;

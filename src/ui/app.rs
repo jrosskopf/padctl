@@ -57,6 +57,31 @@ impl SpeedInput {
     }
 }
 
+/// An in-progress gradual speed change towards a preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpeedRamp {
+    /// Target speed (raw 0.1 km/h units).
+    pub target_raw: u8,
+    /// Last speed commanded by the ramp; the next step continues from here
+    /// rather than from the (lagging) reported speed.
+    pub last_sent_raw: u8,
+    /// When the next step is due.
+    pub next_at: Instant,
+}
+
+/// Move `cur` towards `target` by at most `step` without overshooting.
+/// A `step` of 0 jumps straight to the target.
+pub fn ramp_next(cur: u8, target: u8, step: u8) -> u8 {
+    if step == 0 {
+        return target;
+    }
+    if cur < target {
+        cur.saturating_add(step).min(target)
+    } else {
+        cur.saturating_sub(step).max(target)
+    }
+}
+
 /// Snapshot of session stats captured when the session ends.
 #[derive(Debug, Clone)]
 pub struct SessionSummary {
@@ -107,6 +132,16 @@ pub struct AppState {
     // ── Speed-input popup ─────────────────────────────────────────────────
     pub speed_input: SpeedInput,
 
+    // ── Speed presets ─────────────────────────────────────────────────────
+    /// Preset speeds (raw 0.1 km/h units) for keys 1..9.
+    pub speed_presets_raw: Vec<u8>,
+    /// Ramp step towards a preset (raw units); 0 = jump directly.
+    pub ramp_step_raw: u8,
+    /// Delay between ramp steps.
+    pub ramp_interval: Duration,
+    /// Active ramp, if any. Cancelled by any manual speed/pause input.
+    pub ramp: Option<SpeedRamp>,
+
     // ── Double-tap tracking ───────────────────────────────────────────────
     /// When the last speed-up (↑/k) keypress fired; used for double-tap detection.
     pub last_up_at: Option<Instant>,
@@ -146,6 +181,10 @@ impl AppState {
             fit_client_secret: None,
             config_dialog: ConfigDialog::default(),
             speed_input: SpeedInput::default(),
+            speed_presets_raw: Vec::new(),
+            ramp_step_raw: 1,
+            ramp_interval: Duration::from_millis(500),
+            ramp: None,
             last_up_at: None,
             last_down_at: None,
             disc_angle: 0.0,
@@ -300,6 +339,26 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::ble::protocol::{BELT_RUNNING, BELT_STOPPED};
+
+    // ── Speed preset ramp ────────────────────────────────────────────────
+
+    #[test]
+    fn test_ramp_next_up_and_down() {
+        assert_eq!(ramp_next(10, 28, 1), 11);
+        assert_eq!(ramp_next(40, 28, 1), 39);
+    }
+
+    #[test]
+    fn test_ramp_next_no_overshoot() {
+        assert_eq!(ramp_next(27, 28, 5), 28);
+        assert_eq!(ramp_next(30, 28, 5), 28);
+    }
+
+    #[test]
+    fn test_ramp_next_at_target_and_zero_step() {
+        assert_eq!(ramp_next(28, 28, 1), 28);
+        assert_eq!(ramp_next(10, 28, 0), 28);
+    }
 
     fn dev(name: &str, addr: &str, rssi: Option<i16>) -> DiscoveredDevice {
         DiscoveredDevice {

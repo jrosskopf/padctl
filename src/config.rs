@@ -27,10 +27,39 @@ pub struct AppConfig {
     /// Persisted refresh token; set automatically after first OAuth flow.
     #[serde(default)]
     pub fit_refresh_token: Option<String>,
+
+    /// Speed presets in km/h, triggered with keys 1..9 in order (max 9 used).
+    #[serde(default = "default_speed_presets")]
+    pub speed_presets: Vec<f64>,
+
+    /// Ramp step in km/h when moving to a preset; 0 jumps straight to the target.
+    #[serde(default = "default_preset_ramp_step")]
+    pub preset_ramp_step: f64,
+
+    /// Delay between ramp steps in milliseconds.
+    #[serde(default = "default_preset_ramp_interval_ms")]
+    pub preset_ramp_interval_ms: u64,
 }
 
 fn default_device_name() -> String {
     "WalkingPad".into()
+}
+
+fn default_speed_presets() -> Vec<f64> {
+    vec![2.0, 3.0, 4.0, 5.0]
+}
+
+fn default_preset_ramp_step() -> f64 {
+    0.1
+}
+
+fn default_preset_ramp_interval_ms() -> u64 {
+    500
+}
+
+/// Convert km/h to raw 0.1 km/h units, rounding; out-of-range values saturate.
+fn kmh_to_raw(kmh: f64) -> u8 {
+    (kmh * 10.0).round().clamp(0.0, u8::MAX as f64) as u8
 }
 
 impl Default for AppConfig {
@@ -41,6 +70,9 @@ impl Default for AppConfig {
             fit_client_id: None,
             fit_client_secret: None,
             fit_refresh_token: None,
+            speed_presets: default_speed_presets(),
+            preset_ramp_step: default_preset_ramp_step(),
+            preset_ramp_interval_ms: default_preset_ramp_interval_ms(),
         }
     }
 }
@@ -98,6 +130,22 @@ impl AppConfig {
         self.device_name = name.into();
     }
 
+    /// Presets in raw 0.1 km/h units for keys 1..9; non-positive entries are dropped.
+    pub fn speed_presets_raw(&self) -> Vec<u8> {
+        self.speed_presets
+            .iter()
+            .copied()
+            .filter(|&kmh| kmh > 0.0)
+            .map(kmh_to_raw)
+            .take(9)
+            .collect()
+    }
+
+    /// Ramp step in raw 0.1 km/h units (0 = no ramp).
+    pub fn preset_ramp_step_raw(&self) -> u8 {
+        kmh_to_raw(self.preset_ramp_step.max(0.0))
+    }
+
     pub fn save_selected_device(&mut self, addr: &str, name: &str) -> Result<()> {
         self.set_selected_device(addr, name);
         self.save()
@@ -123,6 +171,47 @@ mod tests {
     fn test_config_defaults_device_name() {
         let cfg = AppConfig::default();
         assert_eq!(cfg.device_name, "WalkingPad");
+    }
+
+    // ── Speed presets ────────────────────────────────────────────────────
+
+    #[test]
+    fn test_speed_preset_defaults() {
+        let cfg = AppConfig::load_from_str("").unwrap();
+        assert_eq!(cfg.speed_presets_raw(), vec![20, 30, 40, 50]);
+        assert_eq!(cfg.preset_ramp_step_raw(), 1);
+        assert_eq!(cfg.preset_ramp_interval_ms, 500);
+    }
+
+    #[test]
+    fn test_speed_presets_custom_and_round_trip() {
+        let cfg = AppConfig::load_from_str(
+            "speed_presets = [2.8, 4.0]\npreset_ramp_step = 0\npreset_ramp_interval_ms = 250\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.speed_presets_raw(), vec![28, 40]);
+        assert_eq!(cfg.preset_ramp_step_raw(), 0);
+        let s = cfg.to_toml_string().unwrap();
+        assert!(s.contains("2.8"), "presets should serialize cleanly: {s}");
+        assert!(!s.contains("2.799"), "no f32 noise: {s}");
+        let loaded = AppConfig::load_from_str(&s).unwrap();
+        assert_eq!(loaded.speed_presets, vec![2.8, 4.0]);
+        assert_eq!(loaded.preset_ramp_interval_ms, 250);
+    }
+
+    #[test]
+    fn test_speed_presets_raw_caps_and_filters() {
+        let cfg = AppConfig {
+            speed_presets: vec![
+                1.04, 1.06, -1.0, 0.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.5, 2.5, 3.5,
+            ],
+            ..AppConfig::default()
+        };
+        // 1.04 → 10, 1.06 → 11 (round), negatives/zero dropped, capped at 9
+        assert_eq!(
+            cfg.speed_presets_raw(),
+            vec![10, 11, 20, 30, 40, 50, 60, 15, 25]
+        );
     }
 
     // ── Iter 2: save + load round-trip ───────────────────────────────────
