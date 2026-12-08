@@ -588,7 +588,7 @@ fn draw_session(f: &mut Frame, state: &AppState) {
 
     let kb = match state.session {
         SessionState::Idle    => "[s] START   [c] CONFIG   [q] QUIT",
-        SessionState::Running => "[p] PAUSE   [↑/k] +0.1   [↓/j] -0.1   [h] SLOW   [l] MAX   [g] SET   [c] CONFIG   [q] QUIT",
+        SessionState::Running => "[p] PAUSE   [↑/k] +0.1   [↓/j] -0.1   [h] SLOW   [l] MAX   [g] SET   [1-9] PRESET   [c] CONFIG   [q] QUIT",
         SessionState::Paused  => "[r] RESUME   [x] END SESSION   [c] CONFIG   [q] QUIT",
     };
     f.render_widget(keys(kb), root[4]);
@@ -973,11 +973,19 @@ fn draw_gauge(f: &mut Frame, state: &AppState, area: Rect) {
                 .border_type(BorderType::Plain)
                 .border_style(Style::default().fg(C_DIM))
                 .title(Span::styled(
-                    format!(
-                        " BELT  {:.1} / {:.1} km/h ",
-                        state.stats.current_speed_kmh,
-                        state.max_speed_raw as f32 / 10.0,
-                    ),
+                    match state.ramp {
+                        Some(r) => format!(
+                            " BELT  {:.1} → {:.1} / {:.1} km/h ",
+                            state.stats.current_speed_kmh,
+                            r.target_raw as f32 / 10.0,
+                            state.max_speed_raw as f32 / 10.0,
+                        ),
+                        None => format!(
+                            " BELT  {:.1} / {:.1} km/h ",
+                            state.stats.current_speed_kmh,
+                            state.max_speed_raw as f32 / 10.0,
+                        ),
+                    },
                     Style::default().fg(C_PRIMARY),
                 ))
                 .style(Style::default().bg(C_BG)),
