@@ -1451,7 +1451,7 @@ dependencies = [
 
 [[package]]
 name = "padctl"
-version = "2026.8.30"
+version = "2026.12.9"
 dependencies = [
  "async-trait",
  "btleplug",
